@@ -178,6 +178,33 @@ class _TestSQLiteAttributeContainerStoreUpgrade(
     _READ_COMPATIBLE_FORMAT_VERSION = 20211121
 
 
+class _TestSQLiteAttributeContainerStoreHasTable(
+    sqlite_store.SQLiteAttributeContainerStore
+):
+    """Test class that records the names of the tables that are looked up.
+
+    Attributes:
+      table_names (list[str]): names of the tables that are looked up.
+    """
+
+    def __init__(self):
+        """Initializes a SQLite attribute container store for testing."""
+        super().__init__()
+        self.table_names = []
+
+    def _HasTable(self, table_name):
+        """Determines if a specific table exists.
+
+        Args:
+          table_name (str): name of the table.
+
+        Returns:
+          bool: True if the table exists, False otherwise.
+        """
+        self.table_names.append(table_name)
+        return super()._HasTable(table_name)
+
+
 class PythonAST2SQLHelperTest(test_lib.BaseTestCase):
     """Tests for the Python AST to SQL helper."""
 
@@ -646,6 +673,26 @@ class SQLiteAttributeContainerStoreTest(test_lib.BaseTestCase):
                 )
                 with self.assertRaises(OSError):
                     test_store._GetNumberOfAttributeContainerRows("no_rowid")
+
+            finally:
+                test_store.Close()
+
+    def testGetTableNames(self):
+        """Tests the _GetTableNames function."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_directory:
+            test_path = os.path.join(temp_directory, "acstore.sqlite")
+            test_store = sqlite_store.SQLiteAttributeContainerStore()
+            test_store.Open(path=test_path, read_only=False)
+
+            try:
+                test_store._cursor.execute("CREATE TABLE TestTable (value TEXT)")
+
+                table_names = test_store._GetTableNames()
+                self.assertEqual(table_names, {"metadata", "testtable"})
+
+                setattr(test_store, "_TABLE_NAMES_QUERY", "INVALID SQL")
+                with self.assertRaises(OSError):
+                    test_store._GetTableNames()
 
             finally:
                 test_store.Close()
@@ -1473,6 +1520,48 @@ class SQLiteAttributeContainerStoreTest(test_lib.BaseTestCase):
                     test_store.Open(path=test_path, read_only=False)
             finally:
                 test_store.Close()
+
+    def testOpenOnlyLooksUpExistingTables(self):
+        """Tests Open only looks up tables of container types that are stored."""
+        manager = containers_manager.AttributeContainersManager
+        manager.RegisterAttributeContainers(
+            [_TestMixedCaseSQLiteContainer, _TestMultiColumnContainer]
+        )
+        try:
+            with tempfile.TemporaryDirectory(
+                ignore_cleanup_errors=True
+            ) as temp_directory:
+                test_path = os.path.join(temp_directory, "acstore.sqlite")
+                test_store = sqlite_store.SQLiteAttributeContainerStore()
+                test_store.Open(path=test_path, read_only=False)
+                try:
+                    test_store.AddAttributeContainer(
+                        _TestMixedCaseSQLiteContainer(attribute="row1")
+                    )
+                finally:
+                    test_store.Close()
+
+                test_store = _TestSQLiteAttributeContainerStoreHasTable()
+                test_store.Open(path=test_path, read_only=False)
+                try:
+                    self.assertEqual(
+                        test_store.table_names, ["metadata", "testmixedcasesqlite"]
+                    )
+
+                    # Numbering resumes for an existing table and starts at 1 for
+                    # a table that does not exist.
+                    container = _TestMixedCaseSQLiteContainer(attribute="row2")
+                    test_store.AddAttributeContainer(container)
+                    self.assertEqual(container.GetIdentifier().sequence_number, 2)
+
+                    container = _TestMultiColumnContainer(first=1)
+                    test_store.AddAttributeContainer(container)
+                    self.assertEqual(container.GetIdentifier().sequence_number, 1)
+                finally:
+                    test_store.Close()
+        finally:
+            manager.DeregisterAttributeContainer(_TestMixedCaseSQLiteContainer)
+            manager.DeregisterAttributeContainer(_TestMultiColumnContainer)
 
     def testReadCacheIsolatesReusedContainers(self):
         """Tests that reusing a container object does not corrupt cached reads."""

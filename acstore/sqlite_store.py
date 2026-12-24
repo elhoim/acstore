@@ -315,6 +315,8 @@ class SQLiteAttributeContainerStore(interface.AttributeContainerStoreWithReadCac
 
     _MAXIMUM_WRITE_CACHE_SIZE = 50
 
+    _TABLE_NAMES_QUERY = "SELECT name FROM sqlite_master WHERE type = 'table'"
+
     def __init__(self):
         """Initializes a SQLite attribute container store."""
         super().__init__()
@@ -762,6 +764,21 @@ class SQLiteAttributeContainerStore(interface.AttributeContainerStoreWithReadCac
             path_uri = f"{path_uri:s}?mode=ro"
 
         return path_uri
+
+    def _GetTableNames(self):
+        """Retrieves the names of the tables.
+
+        Returns:
+          set[str]: names of the tables, in lower case.
+
+        Raises:
+          OSError: when there is an error querying the attribute container store.
+        """
+        try:
+            self._cursor.execute(self._TABLE_NAMES_QUERY)
+            return {row[0].lower() for row in self._cursor}
+        except (sqlite3.InterfaceError, sqlite3.OperationalError) as exception:
+            raise OSError("Unable to query attribute container store") from exception
 
     def _HasTable(self, table_name):
         """Determines if a specific table exists.
@@ -1350,10 +1367,13 @@ class SQLiteAttributeContainerStore(interface.AttributeContainerStoreWithReadCac
 
             # Initialize next_sequence_number based on the file contents so that
             # AttributeContainerIdentifier points to the correct attribute container.
+            table_names = self._GetTableNames()
             for container_type in self._containers_manager.GetContainerTypes():
-                next_sequence_number = self._GetNumberOfAttributeContainerRows(
-                    container_type
-                )
+                next_sequence_number = 0
+                if container_type.lower() in table_names:
+                    next_sequence_number = self._GetNumberOfAttributeContainerRows(
+                        container_type
+                    )
                 self._SetAttributeContainerNextSequenceNumber(
                     container_type, next_sequence_number
                 )
