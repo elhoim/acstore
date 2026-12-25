@@ -1322,8 +1322,11 @@ class SQLiteAttributeContainerStore(interface.AttributeContainerStoreWithReadCac
         try:
             if not read_only:
                 try:
-                    # Balance durability against bulk insert throughput.
-                    connection.execute("PRAGMA synchronous=NORMAL")
+                    # Do not wait for the disk on every commit, since every flush
+                    # of the write cache is committed. The rollback journal remains
+                    # on disk so that the store can be recovered when the process
+                    # is terminated.
+                    connection.execute("PRAGMA synchronous=OFF")
 
                 except (sqlite3.InterfaceError, sqlite3.OperationalError) as exception:
                     raise OSError(
