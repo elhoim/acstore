@@ -1474,6 +1474,23 @@ class SQLiteAttributeContainerStoreTest(test_lib.BaseTestCase):
             finally:
                 test_store.Close()
 
+    def testOpenPragmas(self):
+        """Tests the synchronous and journal mode of a store opened for writing."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_directory:
+            test_path = os.path.join(temp_directory, "pragmas.sqlite")
+            test_store = sqlite_store.SQLiteAttributeContainerStore()
+            test_store.Open(path=test_path, read_only=False)
+
+            try:
+                cursor = test_store._connection.execute("PRAGMA synchronous")
+                self.assertEqual(cursor.fetchone()[0], 0)
+
+                # A journal in memory would not survive termination of the process.
+                cursor = test_store._connection.execute("PRAGMA journal_mode")
+                self.assertEqual(cursor.fetchone()[0], "delete")
+            finally:
+                test_store.Close()
+
     def testReadCacheIsolatesReusedContainers(self):
         """Tests that reusing a container object does not corrupt cached reads."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_directory:
