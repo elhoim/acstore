@@ -443,6 +443,9 @@ class AttributeContainerTest(test_lib.BaseTestCase):
             )
 
         with self.assertRaises(TypeError):
+            attribute_container.MatchesExpression('name == "value" and count')
+
+        with self.assertRaises(TypeError):
             attribute_container.MatchesExpression(
                 "().__class__.__base__.__subclasses__()"
             )

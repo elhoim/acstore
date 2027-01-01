@@ -222,6 +222,48 @@ class _TestSQLiteAttributeContainerStoreUpgrade(
     _READ_COMPATIBLE_FORMAT_VERSION = 20211121
 
 
+class _TestNoURISQLiteAttributeContainerStore(
+    sqlite_store.SQLiteAttributeContainerStore
+):
+    """SQLite store for which paths cannot be represented as a URI."""
+
+    @classmethod
+    def _GetSQLiteURI(cls, path, read_only=False):
+        """Builds a SQLite file URI for a path.
+
+        Args:
+          path (str): absolute path to the SQLite file.
+          read_only (Optional[bool]): True if the URI should request read-only
+              mode.
+
+        Returns:
+          None: since no path can be represented as a URI.
+        """
+        return None
+
+
+class _TestSharedCacheSQLiteAttributeContainerStore(
+    sqlite_store.SQLiteAttributeContainerStore
+):
+    """SQLite store that uses a shared cache, for which locks fail directly."""
+
+    @classmethod
+    def _GetSQLiteURI(cls, path, read_only=False):
+        """Builds a SQLite file URI for a path.
+
+        Args:
+          path (str): absolute path to the SQLite file.
+          read_only (Optional[bool]): True if the URI should request read-only
+              mode.
+
+        Returns:
+          str: SQLite file URI.
+        """
+        path_uri = super()._GetSQLiteURI(path)
+        mode = "ro" if read_only else "rwc"
+        return f"{path_uri:s}?cache=shared&mode={mode:s}"
+
+
 class PythonAST2SQLHelperTest(test_lib.BaseTestCase):
     """Tests for the Python AST to SQL helper."""
 
@@ -654,6 +696,51 @@ class SQLiteAttributeContainerStoreTest(test_lib.BaseTestCase):
             finally:
                 test_store.Close()
 
+    def testGetAttributeContainersWithFilterAllColumns(self):
+        """Tests _GetAttributeContainersWithFilter without column names."""
+        containers_manager.AttributeContainersManager.RegisterAttributeContainer(
+            _TestMultiColumnContainer
+        )
+        try:
+            with tempfile.TemporaryDirectory(
+                ignore_cleanup_errors=True
+            ) as temp_directory:
+                test_path = os.path.join(temp_directory, "acstore.sqlite")
+                test_store = sqlite_store.SQLiteAttributeContainerStore()
+                test_store.Open(path=test_path, read_only=False)
+
+                try:
+                    for first, second, third in ((2, 20, 200), (1, 10, 100)):
+                        container = _TestMultiColumnContainer(
+                            first=first, second=second, third=third
+                        )
+                        test_store.AddAttributeContainer(container)
+
+                    containers = list(
+                        test_store._GetAttributeContainersWithFilter(
+                            "test_multi", order_by="first"
+                        )
+                    )
+
+                finally:
+                    test_store.Close()
+
+        finally:
+            containers_manager.AttributeContainersManager.DeregisterAttributeContainer(
+                _TestMultiColumnContainer
+            )
+
+        values = [
+            (container.first, container.second, container.third)
+            for container in containers
+        ]
+        self.assertEqual(values, [(1, 10, 100), (2, 20, 200)])
+
+        identifiers = [
+            container.GetIdentifier().CopyToString() for container in containers
+        ]
+        self.assertEqual(identifiers, ["test_multi.2", "test_multi.1"])
+
     def testGetNumberOfAttributeContainerRows(self):
         """Tests the _GetNumberOfAttributeContainerRows function."""
         attribute_container = test_lib.TestAttributeContainer()
@@ -693,6 +780,22 @@ class SQLiteAttributeContainerStoreTest(test_lib.BaseTestCase):
 
             finally:
                 test_store.Close()
+
+    def testGetSQLiteURI(self):
+        """Tests the _GetSQLiteURI function."""
+        test_class = sqlite_store.SQLiteAttributeContainerStore
+
+        # Characters that have a special meaning in a URI must be escaped.
+        test_path = os.path.abspath("test #1%.sqlite")
+        path_uri = test_class._GetSQLiteURI(test_path)
+        self.assertTrue(path_uri.startswith("file:"))
+        self.assertTrue(path_uri.endswith("/test%20%231%25.sqlite"))
+
+        read_only_path_uri = test_class._GetSQLiteURI(test_path, read_only=True)
+        self.assertEqual(read_only_path_uri, f"{path_uri:s}?mode=ro")
+
+        # A relative path cannot be represented as a URI.
+        self.assertIsNone(test_class._GetSQLiteURI("acstore.sqlite"))
 
     def testHasTable(self):
         """Tests the _HasTable function."""
@@ -1552,6 +1655,40 @@ class SQLiteAttributeContainerStoreTest(test_lib.BaseTestCase):
                 _TestMixedCaseSQLiteContainer
             )
 
+    def testOpenAndCheckSupportedFormatWithoutURI(self):
+        """Tests Open and CheckSupportedFormat of a path without a URI."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_directory:
+            test_path = os.path.join(temp_directory, "acstore.sqlite")
+            test_store = _TestNoURISQLiteAttributeContainerStore()
+            test_store.Open(path=test_path, read_only=False)
+
+            try:
+                container = test_lib.TestAttributeContainer()
+                container.attribute = "value"
+                test_store.AddAttributeContainer(container)
+            finally:
+                test_store.Close()
+
+            self.assertTrue(
+                _TestNoURISQLiteAttributeContainerStore.CheckSupportedFormat(test_path)
+            )
+
+            test_store.Open(path=test_path, read_only=True)
+            try:
+                container = test_store.GetAttributeContainerByIndex("test_container", 0)
+                self.assertEqual(container.attribute, "value")
+
+                with self.assertRaisesRegex(OSError, "read-only"):
+                    test_store.AddAttributeContainer(container)
+
+                number_of_containers = test_store.GetNumberOfAttributeContainers(
+                    "test_container"
+                )
+                self.assertEqual(number_of_containers, 1)
+
+            finally:
+                test_store.Close()
+
     def testOpenAndCloseErrors(self):
         """Tests Open and Close error handling."""
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_directory:
@@ -1572,6 +1709,38 @@ class SQLiteAttributeContainerStoreTest(test_lib.BaseTestCase):
             try:
                 with self.assertRaises(OSError):
                     test_store.Open(path=test_path, read_only=False)
+            finally:
+                test_store.Close()
+
+    def testOpenLocked(self):
+        """Tests Open of a database that is locked by another connection."""
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as temp_directory:
+            test_path = os.path.join(temp_directory, "acstore.sqlite")
+            test_store = _TestSharedCacheSQLiteAttributeContainerStore()
+            test_store.Open(path=test_path, read_only=False)
+            test_store.Close()
+
+            path_uri = test_store._GetSQLiteURI(test_path)
+            connection = sqlite3.connect(path_uri, uri=True)
+            try:
+                connection.execute("BEGIN EXCLUSIVE")
+
+                with self.assertRaisesRegex(
+                    OSError, "Unable to query attribute container store"
+                ):
+                    test_store.Open(path=test_path, read_only=False)
+
+                self.assertFalse(test_store._is_open)
+                self.assertFalse(test_store._is_wal_mode)
+                self.assertIsNone(test_store._connection)
+                self.assertIsNone(test_store._cursor)
+            finally:
+                connection.close()
+
+            # The store can be opened after the lock is released.
+            test_store.Open(path=test_path, read_only=False)
+            try:
+                self.assertTrue(test_store._is_wal_mode)
             finally:
                 test_store.Close()
 
