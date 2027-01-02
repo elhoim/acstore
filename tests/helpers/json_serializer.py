@@ -26,6 +26,28 @@ class _TestIdentifierContainer(containers_interface.AttributeContainer):
         self.tags = None
 
 
+class _TestUnregisteredContainersManager(manager.AttributeContainersManager):
+    """Containers manager that creates containers that are not registered."""
+
+    @classmethod
+    def CreateAttributeContainer(cls, container_type):
+        """Creates an instance of a specific attribute container type.
+
+        Args:
+          container_type (str): container type.
+
+        Returns:
+          AttributeContainer: an instance of attribute container.
+        """
+        return _TestIdentifierContainer()
+
+
+class _TestUnregisteredJSONSerializer(json_serializer.AttributeContainerJSONSerializer):
+    """JSON serializer of containers that are not registered."""
+
+    _CONTAINERS_MANAGER = _TestUnregisteredContainersManager
+
+
 class AttributeContainerJSONSerializerTest(shared_test_lib.BaseTestCase):
     """Tests for the attribute container JSON serializer."""
 
@@ -134,6 +156,27 @@ class AttributeContainerJSONSerializerTest(shared_test_lib.BaseTestCase):
         finally:
             schema_helper.SchemaHelper.DeregisterDataType("test.JSONPair")
             self._TEST_MANAGER.DeregisterAttributeContainer(_TestIdentifierContainer)
+
+    def testConvertWithoutSchema(self):
+        """Tests the conversion functions of a container without a schema."""
+        json_dict = {
+            "__container_type__": "test_identifier_container",
+            "__type__": "AttributeContainer",
+            "reference": "test_container.7",
+        }
+
+        container = _TestUnregisteredJSONSerializer.ConvertJSONToAttributeContainer(
+            json_dict
+        )
+
+        # Without a schema the value is not converted into an identifier.
+        self.assertEqual(container.reference, "test_container.7")
+        self.assertIsNone(container.pair)
+
+        converted_json_dict = (
+            _TestUnregisteredJSONSerializer.ConvertAttributeContainerToJSON(container)
+        )
+        self.assertEqual(converted_json_dict, json_dict)
 
 
 if __name__ == "__main__":
